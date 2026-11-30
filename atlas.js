@@ -348,6 +348,10 @@ function renderSidebar(){
  const head=document.createElement('div');
  head.innerHTML=`<p class="side-kicker">NAVIGATION</p><button class="nav-item ${current==='overview'?'selected':''}" type="button"><span>◫</span> 전체 개요 <span style="margin-left:auto;font-size:10px;color:var(--muted)">HOME</span></button><div class="side-separator"></div><p class="side-kicker">CKS DOMAINS · 06</p>`;
  root.appendChild(head);
+ const practice=document.createElement('a');
+ practice.className='nav-item'+(current.startsWith('practice:')?' selected':'');
+ practice.href='#/practice/start';practice.textContent='▤  개인 클러스터 실습';
+ head.querySelector('.side-separator').before(practice);
  head.querySelector('button').onclick=()=>go('overview');
  const menu=document.createElement('div');menu.className='domain-accordion';root.appendChild(menu);
  for(const d of DOMAINS){
@@ -423,7 +427,7 @@ async function showFile(path){const host=$('fileBody');if(!host)return;host.inne
  if(repoRawCache.has(path)){fillFile(path,repoRawCache.get(path));return}if(repoSource==='local'){host.innerHTML='<div class="empty-state"><b>선택한 폴더에 해당 파일 내용이 없습니다.</b><p>로컬 원본 폴더를 다시 불러오십시오.</p></div>';return}if(activeRepoController)activeRepoController.abort();let controller=new AbortController();activeRepoController=controller;try{let res=await fetch(RAW+encodePath(path),{signal:controller.signal});if(!res.ok)throw new Error('HTTP '+res.status);if(res.headers.get('content-length')&&Number(res.headers.get('content-length'))>2500000)throw new Error('2.5MB 초과 파일');let data=await res.text();if(data.length>2500000)throw new Error('2.5MB 초과 파일');repoRawCache.set(path,data);if(current==='file:'+path)fillFile(path,data)}catch(e){if(e.name==='AbortError')return;if(current==='file:'+path)host.innerHTML=`<div class="empty-state"><b>파일 내용을 불러올 수 없습니다.</b><p>${escapeHtml(e.message)} · 네트워크 / CORS / GitHub 접근 설정을 확인하십시오.</p><a href="${sourceUrl(path)}" target="_blank" rel="noopener" class="btn">GitHub에서 직접 열기 ↗</a></div>`}}
 function fillFile(path,data){const host=$('fileBody');if(!host)return;const isMd=/\.md$/i.test(path);host.innerHTML=renderRaw||!isMd?codeBox(data,'원본 '+path.split('/').at(-1)):`<article class="markdown-body">${renderMarkdown(data,path)}</article>`;wireActions(host)}
 function renderFile(path){const isMd=/\.md$/i.test(path),filename=path.split('/').at(-1);return `${crumb(['GitHub 원본',filename])}<div class="page-head"><div><span class="pill">${repoSource==='local'?'로컬 저장소 원문':'GitHub 원문 · main 브랜치'}</span><h1>${escapeHtml(filename)}</h1><p class="file-meta">${escapeHtml(path)}</p></div><div class="page-actions"><a class="btn" target="_blank" rel="noopener noreferrer" href="${sourceUrl(path)}">GitHub에서 열기 ↗</a><button class="btn" data-filecopy>전체 복사</button></div></div><div class="source-view"><div class="source-summary">원본 저작자: Zeal Vora / Contributors · ${repoSource==='local'?'사용자가 선택한 로컬 저장소 파일을 읽고 있습니다.':'GitHub 저장소에서 실시간으로 가져오는 내용입니다.'} 이 포털의 한국어 학습 노트와 별개입니다.</div><div class="source-code-toggle"><button class="tab ${!renderRaw?'active':''}" data-mode="render">문서 보기</button><button class="tab ${renderRaw?'active':''}" data-mode="source">원본 텍스트</button></div><div class="file-breadcrumb">${path.split('/').map(x=>`<span>${escapeHtml(x)}</span>`).join(' › ')}</div><div id="fileBody"></div></div>`}
-function renderMain(){window.__codes={};let p;if(query){p=renderSearch()+courseResults()}else if(current.startsWith('course:')){p=coursePage(Number(current.slice(7)))}else if(current.startsWith('domain:')){p=domainPage(Number(current.slice(7)))}else if(current.startsWith('lesson:')){let l=LESSONS.find(x=>x.id===current.slice(7));p=l?(l.cmd!==undefined?renderLesson(l):pendingPage(l.domain)):renderOverview()}else if(current.startsWith('file:')){p=renderFile(current.slice(5))}else p=renderOverview();$('mainContent').innerHTML=p;wireActions($('mainContent'));$('mainContent').querySelector('[data-retry]')?.addEventListener('click',()=>loadDomain(activeDomain));if(!query&&current.startsWith('file:'))showFile(current.slice(5))}
+function renderMain(){window.__codes={};let p;if(query){p=renderSearch()+courseResults()}else if(current.startsWith('practice:')){p=practicePage()}else if(current.startsWith('course:')){p=coursePage(Number(current.slice(7)))}else if(current.startsWith('domain:')){p=domainPage(Number(current.slice(7)))}else if(current.startsWith('lesson:')){let l=LESSONS.find(x=>x.id===current.slice(7));p=l?(l.cmd!==undefined?renderLesson(l):pendingPage(l.domain)):renderOverview()}else if(current.startsWith('file:')){p=renderFile(current.slice(5))}else p=renderOverview();$('mainContent').innerHTML=p;wireActions($('mainContent'));$('mainContent').querySelector('[data-retry]')?.addEventListener('click',()=>loadDomain(activeDomain));if(!query&&current.startsWith('file:'))showFile(current.slice(5))}
 function wireActions(root){root.querySelectorAll('[data-go]').forEach(el=>el.onclick=()=>go(el.dataset.go));root.querySelectorAll('[data-domain]').forEach(el=>{el.onclick=()=>{go('domain:'+el.dataset.domain)};el.onkeydown=e=>{if(e.key==='Enter')el.click()}});root.querySelectorAll('[data-done]').forEach(el=>el.onclick=()=>setDone(el.dataset.done));root.querySelectorAll('[data-copy]').forEach(el=>el.onclick=()=>copyText(window.__codes[el.dataset.copy]));root.querySelectorAll('[data-print]').forEach(el=>el.onclick=()=>window.print());root.querySelectorAll('[data-clear]').forEach(el=>el.onclick=()=>{query='';$('globalSearch').value='';go('overview')});root.querySelectorAll('[data-mode]').forEach(el=>el.onclick=()=>{renderRaw=el.dataset.mode==='source';renderMain()});root.querySelectorAll('[data-filecopy]').forEach(el=>el.onclick=()=>{let s=repoRawCache.get(current.slice(5));if(s)copyText(s);else toast('원문 로딩을 먼저 완료하십시오')});root.querySelectorAll('[data-import]').forEach(el=>el.onclick=()=>$('folderInput').click());root.querySelectorAll('[data-scroll]').forEach(el=>el.onclick=()=>document.getElementById(el.dataset.scroll)?.scrollIntoView({behavior:'smooth'}))}
 function domainForView(view){if(view.startsWith('course:'))return COURSES.find(c=>c.n===Number(view.slice(7)))?.domain || null;if(view.startsWith('domain:'))return Number(view.slice(7));if(view.startsWith('lesson:'))return LESSONS.find(l=>l.id===view.slice(7))?.domain??null;if(view.startsWith('file:'))return DOMAINS.find(d=>view.slice(5).startsWith(d.dir+'/'))?.id??null;return null}
 function go(view){query='';$('globalSearch').value='';current=view;activeDomain=domainForView(view);renderRaw=false;if(activeDomain && !current.startsWith('course:'))loadDomain(activeDomain);renderMain();renderSidebar();$('sidebar').classList.remove('open');window.scrollTo({top:0,behavior:'instant'});const h=view==='overview'?'#/':'#/'+view.split(':',1)[0]+'/'+encodeURIComponent(view.slice(view.indexOf(':')+1));
@@ -636,6 +640,21 @@ function coursePage(number) {
     ${next?`<a class="btn" href="#/course/${next.n}">다음 강의 →</a>`:''}
     <a class="btn" href="${c.domain?'#/domain/'+c.domain:'#/'}">목록으로</a></div>`;
 }
+let practiceLoading;
+function practicePage(){
+  if(window.renderPractice) return window.renderPractice(current.slice(9));
+  if(!practiceLoading){
+    practiceLoading=document.createElement('script');
+    practiceLoading.src='./practice.js';
+    practiceLoading.onload=()=>{if(current.startsWith('practice:'))renderMain()};
+    practiceLoading.onerror=()=>{
+      practiceLoading=null;
+      if(current.startsWith('practice:')) $('mainContent').innerHTML='<p role="alert">practice.js를 불러올 수 없습니다. 파일 위치를 확인한 뒤 새로고침하세요.</p>';
+    };
+    document.head.appendChild(practiceLoading);
+  }
+  return '<p role="status">개인 클러스터 실습을 불러오는 중입니다.</p>';
+}
 function readRoute() {
   const path=location.hash.slice(2);
   const slash=path.indexOf('/');
@@ -643,7 +662,7 @@ function readRoute() {
   const type=path.slice(0,slash);
   let value;
   try { value=decodeURIComponent(path.slice(slash+1)); } catch { return go('overview'); }
-  if(type==='domain' && /^[1-6]$/.test(value) ||
+  if(type==='practice' && (value==='start'||/^(?:[1-9]|1[0-9]|2[0-7])$/.test(value)) || type==='domain' && /^[1-6]$/.test(value) ||
      type==='course' && COURSES.some(c=>String(c.n)===value) ||
      type==='lesson' && LESSONS.some(l=>l.id===value) ||
      type==='file' && value) return go(type+':'+value);

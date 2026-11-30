@@ -1,0 +1,40 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CKS 실습 백업과 원복</title><style>body{font:16px/1.7 system-ui;max-width:850px;margin:auto;padding:24px}pre{overflow:auto;background:#eef2f7;padding:14px}section{margin:2em 0}h1,h2{color:#13495a}</style><h1>CKS 연구 클러스터 실습 백업·원복</h1><p>Rocky Linux · Kubernetes 1.36 · 마스터 1대와 워커 4대</p><p>전체는 문제 준비 전에 5개 노드와 관련 저장소의 복구 세트를 확보합니다. 노출 경로는 대상 리소스를 백업·원복하며 컨트롤러 공용 설정까지 변경할 경우 전체 절차를 적용합니다. 조건부는 기존 공용 도구를 변경할 때만 전체 절차를 적용합니다.</p><section><h2>실습 전 · 복구 지점 만들기</h2>
+<p>원복 시각은 각 문제의 준비 스크립트 실행 전입니다. 한 번에 한 문제만 진행하고, 원복이 확인될 때까지 다른 실습·GitOps·예약 배포·데이터 쓰기를 멈춥니다. 실습 결과와 복구 기록은 클러스터 외부에 보관하세요.</p>
+<ol><li>PC 또는 관리 서버에 문제 번호·시각·컨텍스트·클러스터 UID·노드별 버전과 상태를 기록합니다. 아래 명령의 출력을 저장하고 기존 서비스 한 개의 정상 응답도 기록합니다.</li></ol>
+<pre>kubectl config current-context
+kubectl get namespace kube-system -o jsonpath='{.metadata.uid}{"\n"}'
+kubectl get nodes -o wide
+kubectl get --raw='/readyz?verbose'
+kubectl get pods -A -o wide
+kubectl get deploy,ds,sts -A
+kubectl get pvc -A
+kubectl get pv</pre>
+<p><b>공용 구성·노드 변경 문제</b>는 작업 전 5개 노드 전체의 복구 가능한 백업을 한 세트로 만듭니다. VM 환경이면 외부 관리 콘솔에서 애플리케이션 쓰기를 중지하고 정상 종료한 워커 4대와 마지막으로 종료한 마스터의 모든 시스템·데이터 디스크를 같은 정지 구간에 백업합니다. 개별 라이브 스냅샷 다섯 개를 같은 시점으로 간주하지 마세요. 외부 etcd, NFS·CSI 볼륨, 외부 DB는 해당 저장소의 정합성 있는 백업을 같은 구간에 확보합니다. 물리 서버면 복구 가능한 OS·디스크 이미지 백업을 사용합니다. 이 절차에는 서비스 중단 시간이 포함됩니다.</p>
+<p>노드를 종료하기 전 etcd 논리 스냅샷도 별도로 보관합니다. 다음은 <b>kubeadm 기본 경로의 로컬 단일 etcd</b>인 경우의 예시입니다. etcd 매니페스트의 엔드포인트·인증서 경로와 설치 버전에 맞는 etcdctl/etcdutl을 먼저 확인하세요. 외부 etcd는 해당 운영 절차를 사용합니다. 관리자 전용 암호화된 외부 백업 마운트에 저장하며 백업 파일을 웹 폴더에 넣지 마세요.</p>
+<pre># 제어 노드의 root 셸, /mnt/cks-backup은 실제 외부 백업 마운트
+(
+  set -eu
+  umask 077
+  mountpoint -q /mnt/cks-backup
+  dest=$(mktemp -d /mnt/cks-backup/cks-XXXXXXXX)
+  etcdctl --endpoints=https://127.0.0.1:2379 \
+    --cacert=/etc/kubernetes/pki/etcd/ca.crt \
+    --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt \
+    --key=/etc/kubernetes/pki/etcd/healthcheck-client.key \
+    snapshot save "$dest/etcd.db"
+  etcdutl snapshot status "$dest/etcd.db" -w table
+  cd "$dest"
+  sha256sum etcd.db > SHA256SUMS
+  sha256sum -c SHA256SUMS
+  pwd
+)</pre>
+<p>외부 관리 콘솔에서 백업 성공과 복구 대상 디스크를 확인하고, 문제 번호·5개 노드 백업 ID·볼륨 백업 ID·etcd 리비전을 한 기록에 연결하세요. 최초 적용 시 격리된 네트워크에서 복원 기동을 확인하세요. 스냅샷 상태와 체크섬은 파일 검증이며 복원 시험을 대신하지 않습니다. 원본 마스터와 같은 ID·IP의 복제본을 같은 네트워크에 동시에 켜지 마세요. 백업 후 마스터, 워커 순으로 기동하고 기준 상태를 확인한 다음 실습합니다.</p>
+<h2>실습 후 · 기준 시점으로 복원</h2>
+<p>‘전체’로 표시된 실습과 공용 설정까지 변경한 조건부 실습은 아래 절차로 실습 전 전체 세트를 복원합니다. 문제별 대상 원복 방법은 API 장애 시 응급 복구와 복원 후 점검에 사용합니다. 실습 경로에만 변경이 있었던 경우에는 해당 문제 카드의 대상 원복만 수행합니다.</p>
+<ol><li>결과와 장애 로그를 외부에 저장하고 대상 클러스터 UID와 백업 세트 ID를 다시 대조합니다. 전체 원복은 그 시점 이후의 다른 변경·데이터까지 되돌립니다.</li>
+<li>외부 쓰기와 제어 자동화를 중지하고 워커·마스터를 종료합니다. API가 열리지 않으면 하이퍼바이저 또는 서버 원격 콘솔로 진행합니다.</li>
+<li>백업 시스템에서 동일 세트의 마스터·워커 디스크 및 변경된 외부 볼륨을 원래 노드에 복원합니다. 외부 etcd·DB가 있으면 해당 시점의 서비스도 복원합니다. 일관된 전체 이미지 복구가 끝난 시스템에 etcd 논리 스냅샷을 추가로 덮어쓰지 않습니다. etcd 단독 재해복구는 토폴로지·버전에 맞는 별도 절차가 필요합니다.</li>
+<li>외부 저장소와 외부 etcd가 준비되면 마스터를 먼저 기동해 API readyz를 확인합니다. 워커 4대를 기동하고 노드별 버전·Ready·스케줄 가능 상태, 시스템 Pod, Deployment 가용 수, PVC 바인딩과 실제 데이터 읽기, 기존 서비스 응답을 작업 전 기록과 비교합니다.</li>
+<li>모두 일치하면 자동화와 쓰기를 재개합니다. 예상치 못한 결과가 있으면 복구 세트를 보존하고 다음 실습으로 넘어가지 않습니다.</li></ol>
+<p>공식 참고 자료 · <a href="https://kubernetes.io/docs/tasks/administer-cluster/configure-upgrade-etcd/">Kubernetes etcd 운영</a> · <a href="https://etcd.io/docs/v3.6/op-guide/recovery/">etcd 복구</a></p></section>
+<section id="q2"><h2>Q02 · Falco 설치·규칙·출력 설정을 바꿀 때</h2><p>조건부</p><p><b>실습 전</b> 기존 Falco 설치 방식, 릴리스 리비전, 설정과 탐지 샘플을 기록합니다.</p><p><b>실습 후</b> 이전 릴리스·규칙·출력을 복원하고 기존 경보 수집을 확인합니다. 기존 로그 조회와 실습 Deployment만 조정하면 전체 백업은 생략합니다.</p></section><section id="q3"><h2>Q03 · 실습 NodePort 생성</h2><p>노출 경로</p><p><b>실습 전</b> api-review가 이미 존재하면 원본 준비를 중단합니다. 기존 Service와 할당 포트를 기록합니다.</p><p><b>실습 후</b> 이번에 생성한 서비스·Deployment 또는 신규 실습 전용 NS만 정리하고 할당한 NodePort가 사라졌는지 확인합니다. 같은 이름의 기존 리소스를 삭제하지 마세요.</p></section><section id="q5"><h2>Q05 · CIS 조치로 노드 파일 변경</h2><p>전체</p><p><b>실습 전</b> 대상 노드의 kubelet 설정, etcd 경로 소유권·모드, controller-manager 매니페스트를 별도 보관합니다.</p><p><b>실습 후</b> 변경한 파일과 권한을 기존 값으로 되돌리고 노드 Ready, etcd 상태와 같은 CIS 항목을 확인합니다.</p></section><section id="q7"><h2>Q07 · 공용 Gatekeeper 정책 변경</h2><p>전체</p><p><b>실습 전</b> 기존 Constraint의 spec, 적용 대상, 정상 요청 사례와 위반 목록을 기록합니다.</p><p><b>실습 후</b> 이전 spec으로 되돌리고 기존 정상 요청의 server-side dry-run과 위반 상태를 비교합니다.</p></section><section id="q8"><h2>Q08 · 공용 Dashboard 수정</h2><p>전체</p><p><b>실습 전</b> 설치 리비전, 서비스 포트·노출 방식, 인증 설정과 Deployment를 보관합니다.</p><p><b>실습 후</b> 동일 설치 도구로 원래 릴리스·Service 설정을 복원하고 기존 로그인 및 접근 경로를 확인합니다.</p></section><section id="q9"><h2>Q09 · 노드 AppArmor 프로파일·라벨 변경</h2><p>전체</p><p><b>실습 전</b> 해당 워커의 기존 프로파일·모드와 security 라벨의 값 또는 부재를 기록합니다.</p><p><b>실습 후</b> 테스트 Pod를 제거한 뒤 기존 프로파일 및 라벨을 원복하고 이전 워크로드의 상태를 확인합니다.</p></section><section id="q10"><h2>Q10 · RuntimeClass 또는 워커 런타임 변경</h2><p>전체</p><p><b>실습 전</b> 대상 워커의 containerd 설정·패키지와 기존 RuntimeClass 유무를 기록합니다.</p><p><b>실습 후</b> 테스트 Pod를 정리한 뒤 이번에 만든 RuntimeClass만 제거하고 변경한 워커 설정을 복구합니다. 기존 Pod와 CRI 상태를 확인합니다.</p></section><section id="q14"><h2>Q14 · Falco 공용 설정을 변경할 때</h2><p>조건부</p><p><b>실습 전</b> 기존 탐지 규칙·출력과 실습 Deployment의 replicas를 기록합니다.</p><p><b>실습 후</b> 공용 설정을 원복하고 실습 Deployment replicas를 되돌립니다. 기존 로그 조회만 할 때는 전체 백업이 필요하지 않습니다.</p></section><section id="q15"><h2>Q15 · 공유 Ingress의 인증서와 경로</h2><p>노출 경로</p><p><b>실습 전</b> 실습 호스트 충돌 여부, 기존 Ingress spec과 인증서 지문, Secret 존재 여부를 기록합니다. 기존 Secret을 바꾸면 보안 저장소에 백업합니다.</p><p><b>실습 후</b> 기존 경로·TLS 참조·인증서를 복원하거나 새 실습 리소스만 정리한 뒤 기존 호스트의 응답과 인증서 지문을 비교합니다.</p></section><section id="q17"><h2>Q17 · API 감사 정책 및 로그 변경</h2><p>전체</p><p><b>실습 전</b> 감사 정책·API static Pod 설정을 보관하고 현재 감사 로그를 외부에 먼저 보존합니다.</p><p><b>실습 후</b> 기존 정책·API 설정을 복원하고 API readyz, 새 감사 이벤트 및 보관한 로그를 확인합니다. 감사 로그 보존본은 복구 세트와 별도로 유지합니다.</p></section><section id="q20"><h2>Q20 · 마스터·워커 Kubernetes 업그레이드</h2><p>전체</p><p><b>실습 전</b> 5대의 패키지·노드 버전·cordon 상태·PVC를 기록하고 전체 이미지 복원 가능 여부를 확인합니다. Rocky에서는 원본 apt 절차를 실행하지 않습니다.</p><p><b>실습 후</b> 실습 후 5개 노드와 관련 저장소를 동일 기준 시점으로 복원합니다. 패키지 다운그레이드나 etcd 파일 하나로 대체하지 않습니다.</p></section><section id="q23"><h2>Q23 · controller-manager static Pod 변경</h2><p>전체</p><p><b>실습 전</b> 해당 매니페스트를 감시 디렉터리 밖에 복사하고 기존 실행 상태와 CIS 결과를 보관합니다.</p><p><b>실습 후</b> 원본 매니페스트 복구 후 controller-manager의 정상 실행, 리더 선출, API 응답을 확인합니다.</p></section><section id="q25"><h2>Q25 · 공용 Falco 규칙·서비스 변경</h2><p>전체</p><p><b>실습 전</b> 이전 규칙 파일·차트 리비전과 정상 이벤트 한 건을 기록합니다.</p><p><b>실습 후</b> 기존 규칙 세트를 복원해 다시 로드하고 기존 경보가 정상 수집되는지 확인합니다.</p></section><section id="q26"><h2>Q26 · kube-apiserver static Pod 변경</h2><p>전체</p><p><b>실습 전</b> 제어 노드 콘솔에 접속하고 원본 매니페스트를 /etc/kubernetes/manifests 밖에 보관합니다.</p><p><b>실습 후</b> API가 내려갔으면 노드 콘솔에서 기존 매니페스트를 복원합니다. kubelet·컨테이너 로그, API readyz와 기존 관리자 접근을 확인합니다.</p></section><section id="q27"><h2>Q27 · Cilium Ingress HTTPS·리디렉션</h2><p>노출 경로</p><p><b>실습 전</b> 기존 Ingress spec, TLS 참조, 응답 코드와 Location을 기록합니다. Cilium 공용 설정까지 변경하면 전체 복구 세트를 먼저 만듭니다.</p><p><b>실습 후</b> 실습 경로와 Secret을 원복한 뒤 기존 호스트와 테스트 호스트의 HTTP·HTTPS 동작을 비교합니다. Cilium 자체를 변경했다면 기존 설치 리비전도 복원합니다.</p></section></html>
